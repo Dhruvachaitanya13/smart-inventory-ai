@@ -1,0 +1,29 @@
+# docker compose up --build   ->  app on http://localhost:3000, API on http://localhost:5001
+services:
+  mongo:
+    image: mongo:7
+    volumes: [mongo-data:/data/db]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      retries: 5
+
+  backend:
+    build: ./backend
+    environment:
+      MONGO_URI: mongodb://mongo:27017/smart_inventory
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env (see .env.example)}
+      CORS_ORIGINS: http://localhost:3000
+    ports: ["5001:5001"]
+    depends_on:
+      mongo: { condition: service_healthy }
+
+  frontend:
+    build:
+      context: ./frontend
+      args: { REACT_APP_API_URL: "http://localhost:5001/api" }
+    ports: ["3000:80"]
+    depends_on: [backend]
+
+volumes:
+  mongo-data:

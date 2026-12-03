@@ -18,7 +18,7 @@ const crypto = require('crypto');
 const MAX_LOGIN_ATTEMPTS = 5;
 const LOCK_TIME = 15 * 60 * 1000; // 15 Minutes
 const COOKIE_OPTIONS = {
-  expires: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000), // 30 Days
+  maxAge: 30 * 24 * 60 * 60 * 1000, // 30 days from each login
   httpOnly: true, // Prevent XSS access to cookie
   secure: process.env.NODE_ENV === 'production', // HTTPS only in prod
   sameSite: 'strict' // CSRF protection
@@ -31,7 +31,7 @@ const COOKIE_OPTIONS = {
  */
 exports.register = async (req, res) => {
   try {
-    const { name, email, password, role } = req.body;
+    const { name, email, password } = req.body;
 
     // 1. Validation
     if (!name || !email || !password) {
@@ -54,7 +54,6 @@ exports.register = async (req, res) => {
       name,
       email,
       password,
-      role: role || 'admin', // Default to admin for this demo
       preferences: {
         theme: 'dark',
         notifications: { email: true, push: false }

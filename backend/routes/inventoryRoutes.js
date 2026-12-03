@@ -17,15 +17,16 @@ const {
 } = require('../controllers/inventoryController');
 
 const { seedData } = require('../controllers/seedController');
+const { protect } = require('../middleware/authMiddleware');
 
-// Middleware (Optional: Add 'protect' middleware here if not global)
-// const { protect } = require('../middleware/auth');
 
 /**
  * @route   POST /api/inventory/seed
  * @desc    Reset database with demo data
  * @access  Private
  */
+router.use(protect);
+
 router.post('/seed', seedData);
 
 /**
