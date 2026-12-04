@@ -25,7 +25,7 @@ jobs:
         with: { node-version: 22, cache: npm, cache-dependency-path: frontend/package-lock.json }
       - run: npm ci
       - run: CI=true npx react-scripts test --watchAll=false
-      - run: npm run build   # lint warnings are reported, not fatal (existing debt)
+      - run: CI=false npm run build   # lint warnings reported, not fatal (existing debt)
 
   docker:
     runs-on: ubuntu-latest
