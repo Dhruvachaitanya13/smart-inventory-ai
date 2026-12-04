@@ -14,11 +14,11 @@
  */
 
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
-import { AnalyticsService } from '../services/api';
+import { AnalyticsService, InventoryService } from '../services/api';
 import { useLanguage } from '../context/LanguageContext';
 import { 
   FiActivity, FiCpu, FiLayers, FiAlertTriangle, FiDatabase, 
-  FiArrowUp, FiArrowDown, FiRefreshCw, FiCalendar, FiGlobe, 
+  FiRefreshCw, FiCalendar, FiGlobe, 
   FiTarget, FiCheckCircle, FiX, FiDownload, FiFilter, FiChevronRight, FiMoreHorizontal
 } from 'react-icons/fi';
 import { 
@@ -32,27 +32,13 @@ import { motion, AnimatePresence } from 'framer-motion';
 
 const COLORS = ['#6366f1', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#ec4899', '#06b6d4'];
 
-const MONTHS = [
-  { id: 'curr', label: 'Current' },
-  { id: 'last_30', label: 'Last 30 Days' },
-  { id: 'oct_23', label: 'Oct 2023' },
-  { id: 'nov_23', label: 'Nov 2023' },
-  { id: 'dec_23', label: 'Dec 2023' },
-  { id: 'jan_24', label: 'Jan 2024' },
-  { id: 'feb_24', label: 'Feb 2024' },
-  { id: 'mar_24', label: 'Mar 2024' },
-  { id: 'q1_24', label: 'Q1 2024' },
-  { id: 'q2_24', label: 'Q2 2024' },
-  { id: 'ytd', label: 'Year to Date' },
-];
-
 // --- HELPER COMPONENTS ---
 
 /**
  * @component StatCard
  * @description KPI Card with Sparkline and Trend Analysis
  */
-const StatCard = ({ title, value, subtext, icon: Icon, color, trend, loading }) => (
+const StatCard = ({ title, value, subtext, icon: Icon, color, loading }) => (
   <motion.div 
     initial={{ opacity: 0, y: 10 }}
     animate={{ opacity: 1, y: 0 }}
@@ -75,11 +61,6 @@ const StatCard = ({ title, value, subtext, icon: Icon, color, trend, loading }) 
             <div className={`p-3 rounded-xl ${color.replace('text-', 'bg-').replace('500', '100')} ${color} shadow-sm`}>
               <Icon size={24} />
             </div>
-            {trend && (
-              <span className={`flex items-center gap-1 text-xs font-bold px-2 py-1 rounded-full ${trend === 'up' ? 'bg-emerald-100 text-emerald-600' : 'bg-red-100 text-red-600'}`}>
-                {trend === 'up' ? <FiArrowUp/> : <FiArrowDown/>} {Math.floor(Math.random() * 15 + 2)}%
-              </span>
-            )}
           </div>
           <div>
             <h3 className="text-sm font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1">{title}</h3>
@@ -88,14 +69,6 @@ const StatCard = ({ title, value, subtext, icon: Icon, color, trend, loading }) 
               <span className="w-1.5 h-1.5 rounded-full bg-slate-400"></span> {subtext}
             </p>
           </div>
-        </div>
-        <div className="absolute bottom-0 left-0 w-full h-1 bg-slate-100 dark:bg-slate-700 mt-4">
-          <motion.div 
-            className={`h-full ${color.replace('text-', 'bg-')}`} 
-            initial={{ width: 0 }}
-            animate={{ width: `${Math.random() * 60 + 40}%` }}
-            transition={{ duration: 1.5, ease: "easeOut" }}
-          />
         </div>
       </>
     )}
@@ -107,6 +80,15 @@ const StatCard = ({ title, value, subtext, icon: Icon, color, trend, loading }) 
  * @description Drill-down modal for category analytics.
  */
 const CategoryDetailsModal = ({ isOpen, onClose, data, categoryFilter }) => {
+  const [products, setProducts] = useState(null);
+
+  useEffect(() => {
+    if (!isOpen || products) return;
+    InventoryService.getAll({ limit: 1000 })
+      .then(res => setProducts(res.data.data || []))
+      .catch(() => setProducts([]));
+  }, [isOpen, products]);
+
   if (!isOpen) return null;
 
   // Filter data based on selected slice (if any) or show all
@@ -114,16 +96,18 @@ const CategoryDetailsModal = ({ isOpen, onClose, data, categoryFilter }) => {
     ? data.filter(item => item.name === categoryFilter)
     : data;
 
-  // Mock detailed rows generator based on category
-  const getDetailedRows = (catName) => {
-    return Array.from({ length: 5 }).map((_, i) => ({
-      id: `SKU-${catName.substring(0,3).toUpperCase()}-${1000 + i}`,
-      name: `${catName} Pro Unit Mark-${i+1}`,
-      stock: Math.floor(Math.random() * 150),
-      value: `$${(Math.random() * 5000).toFixed(2)}`,
-      status: Math.random() > 0.8 ? 'Low Stock' : 'In Stock'
+  // The category's real products, lowest stock first
+  const getDetailedRows = (catName) => (products || [])
+    .filter(p => p.category === catName)
+    .sort((a, b) => a.quantity - b.quantity)
+    .slice(0, 5)
+    .map(p => ({
+      id: p.sku,
+      name: p.name,
+      stock: p.quantity,
+      value: `$${(p.quantity * p.price).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+      status: p.quantity === 0 ? 'Out of Stock' : p.quantity <= p.minStockLevel ? 'Low Stock' : 'In Stock'
     }));
-  };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-200">
@@ -177,7 +161,9 @@ const CategoryDetailsModal = ({ isOpen, onClose, data, categoryFilter }) => {
                         <td className="px-6 py-3 font-mono text-emerald-600">{row.value}</td>
                         <td className="px-6 py-3">
                           <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase border ${
-                            row.status === 'Low Stock' 
+                            row.status === 'Out of Stock'
+                              ? 'bg-red-50 text-red-600 border-red-200'
+                              : row.status === 'Low Stock' 
                               ? 'bg-amber-50 text-amber-600 border-amber-200' 
                               : 'bg-emerald-50 text-emerald-600 border-emerald-200'
                           }`}>
@@ -473,7 +459,7 @@ const Dashboard = () => {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [activeView, setActiveView] = useState('overview');
-  const [dateRange, setDateRange] = useState('curr'); // 'curr' | 'last_30' | ...
+  const [dateRange] = useState('curr');
   
   // Drill-down State
   const [modalOpen, setModalOpen] = useState(false);
@@ -608,28 +594,6 @@ const Dashboard = () => {
         </div>
       </div>
 
-      {/* 2. DATE SCROLL BAR */}
-      <div className="relative group">
-        <div className="flex overflow-x-auto gap-3 pb-4 scrollbar-hide mask-fade-right">
-          {MONTHS.map(m => (
-            <button
-              key={m.id}
-              onClick={() => setDateRange(m.id)}
-              className={`
-                whitespace-nowrap px-5 py-2.5 rounded-full text-xs font-bold border transition-all duration-200 flex-shrink-0
-                ${dateRange === m.id 
-                  ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 border-transparent shadow-lg transform scale-105' 
-                  : 'bg-white dark:bg-slate-800 text-slate-500 border-slate-200 dark:border-slate-700 hover:border-indigo-400 hover:text-indigo-600'}
-              `}
-            >
-              {m.label}
-            </button>
-          ))}
-        </div>
-        {/* Fade gradient indicating more scroll */}
-        <div className="absolute right-0 top-0 h-full w-24 bg-gradient-to-l from-slate-50 dark:from-slate-900 to-transparent pointer-events-none"></div>
-      </div>
-
       {/* 3. KPI GRID */}
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-6">
         <StatCard 
@@ -638,7 +602,6 @@ const Dashboard = () => {
           subtext="Active SKUs Registered" 
           icon={FiLayers} 
           color="text-indigo-500" 
-          trend="up"
           loading={!stats} 
         />
         <StatCard 
@@ -647,7 +610,6 @@ const Dashboard = () => {
           subtext="Current Inventory Value" 
           icon={FiDatabase} 
           color="text-emerald-500" 
-          trend="up"
           loading={!stats}
         />
         <StatCard 
@@ -656,7 +618,6 @@ const Dashboard = () => {
           subtext="Items requiring action" 
           icon={FiAlertTriangle} 
           color="text-amber-500" 
-          trend="down"
           loading={!stats}
         />
         <StatCard 
@@ -665,7 +626,6 @@ const Dashboard = () => {
           subtext="Forecast Reliability Score" 
           icon={FiTarget} 
           color="text-purple-500" 
-          trend="up"
           loading={!aiResult}
         />
       </div>
