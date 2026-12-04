@@ -29,10 +29,9 @@ import {
 
 // --- CONFIGURATION ---
 const MODELS = [
-  { id: 'auto', name: 'Auto-Select (Best Fit)', desc: 'Automatically selects best algorithm based on variance.' },
-  { id: 'arima', name: 'ARIMA v2.4', desc: 'AutoRegressive Integrated Moving Average for linear trends.' },
-  { id: 'forest', name: 'Random Forest', desc: 'Ensemble learning method for complex, non-linear patterns.' },
-  { id: 'lstm', name: 'Deep LSTM (Neural)', desc: 'Long Short-Term Memory network for sequential dependencies.' }
+  { id: 'auto', name: 'Auto-Select (Backtested)', desc: 'Per SKU, keeps whichever model had the lower error on the last 14 days.' },
+  { id: 'holt-winters', name: 'Holt-Winters', desc: 'Exponential smoothing with level, trend and day-of-week seasonality.' },
+  { id: 'seasonal-naive', name: 'Seasonal Naive', desc: 'Baseline: each day repeats the same weekday last week.' }
 ];
 
 const TIME_RANGES = [
@@ -66,10 +65,10 @@ const MetricCard = ({ title, value, change, icon: Icon, color }) => (
       </div>
     </div>
     <div className="flex items-center gap-2">
-      <span className={`text-xs font-bold px-1.5 py-0.5 rounded ${change >= 0 ? 'bg-emerald-100 text-emerald-600' : 'bg-red-100 text-red-600'}`}>
+      {change != null && <span className={`text-xs font-bold px-1.5 py-0.5 rounded ${change >= 0 ? 'bg-emerald-100 text-emerald-600' : 'bg-red-100 text-red-600'}`}>
         {change >= 0 ? '+' : ''}{change}%
-      </span>
-      <span className="text-xs text-slate-400">vs last period</span>
+      </span>}
+      {change != null && <span className="text-xs text-slate-400">vs last period</span>}
     </div>
   </motion.div>
 );
@@ -147,37 +146,27 @@ const ForecastView = ({ data, modelInfo }) => (
             <FiCpu className="text-indigo-400"/> Model Diagnostics
           </h3>
           <div className="space-y-4">
-            <div>
-              <div className="flex justify-between text-xs text-slate-400 mb-1">
-                <span>Training Loss</span>
-                <span className="text-emerald-400 font-mono">0.024</span>
+            {[
+              ['SKUs beating "same day last week"', modelInfo.diag ? `${modelInfo.diag.beats}/${modelInfo.diag.total}` : '-', modelInfo.diag ? modelInfo.diag.beats / Math.max(1, modelInfo.diag.total) : 0, ['text-emerald-400', 'bg-emerald-500']],
+              ['Median MASE (lower is better)', modelInfo.diag ? modelInfo.diag.medianMase.toFixed(2) : '-', modelInfo.diag ? Math.max(0, 1 - modelInfo.diag.medianMase / 2) : 0, ['text-amber-400', 'bg-amber-500']],
+              ['Backtest window', '14 days', 1, ['text-indigo-400', 'bg-indigo-500']],
+            ].map(([label, value, frac, color]) => (
+              <div key={label}>
+                <div className="flex justify-between text-xs text-slate-400 mb-1">
+                  <span>{label}</span>
+                  <span className={`${color[0]} font-mono`}>{value}</span>
+                </div>
+                <div className="h-1.5 bg-slate-700 rounded-full overflow-hidden">
+                  <div className={`h-full ${color[1]}`} style={{ width: `${Math.round(frac * 100)}%` }}></div>
+                </div>
               </div>
-              <div className="h-1.5 bg-slate-700 rounded-full overflow-hidden">
-                <div className="h-full bg-emerald-500 w-[95%]"></div>
-              </div>
-            </div>
-            <div>
-              <div className="flex justify-between text-xs text-slate-400 mb-1">
-                <span>Volatility Index</span>
-                <span className="text-amber-400 font-mono">Medium</span>
-              </div>
-              <div className="h-1.5 bg-slate-700 rounded-full overflow-hidden">
-                <div className="h-full bg-amber-500 w-[60%]"></div>
-              </div>
-            </div>
-            <div>
-              <div className="flex justify-between text-xs text-slate-400 mb-1">
-                <span>Data Density</span>
-                <span className="text-indigo-400 font-mono">High</span>
-              </div>
-              <div className="h-1.5 bg-slate-700 rounded-full overflow-hidden">
-                <div className="h-full bg-indigo-500 w-[85%]"></div>
-              </div>
-            </div>
+            ))}
           </div>
           <div className="mt-6 pt-6 border-t border-slate-700">
             <p className="text-xs text-slate-400 leading-relaxed">
-              The model indicates a <span className="text-white font-bold">12.4% surge</span> in demand for Electronics over the next 14 days based on seasonal regression analysis.
+              {modelInfo.diag && modelInfo.diag.topCategory
+                ? <>Forecast demand for <span className="text-white font-bold">{modelInfo.diag.topCategory.subject}</span> over the next 30 days is <span className="text-white font-bold">{modelInfo.diag.topCategory.change > 0 ? '+' : ''}{modelInfo.diag.topCategory.change.toFixed(1)}%</span> vs the last 30 days, the largest shift of any category.</>
+                : 'Not enough history yet to compare categories.'}
             </p>
           </div>
         </div>
@@ -283,15 +272,15 @@ const MarketView = ({ marketData }) => (
   <div className="grid grid-cols-1 md:grid-cols-2 gap-6 animate-in fade-in duration-500">
     <div className="bg-white dark:bg-slate-800 p-6 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-sm h-[450px]">
       <h3 className="font-bold text-slate-800 dark:text-white mb-6 flex items-center gap-2">
-        <FiGlobe className="text-indigo-600"/> Competitiveness Matrix
+        <FiGlobe className="text-indigo-600"/> Category Demand: Actual vs Forecast
       </h3>
       <ResponsiveContainer width="100%" height="85%">
         <RadarChart outerRadius="70%" data={marketData}>
           <PolarGrid stroke="#e2e8f0" />
           <PolarAngleAxis dataKey="subject" tick={{ fill: '#94a3b8', fontSize: 11, fontWeight: 'bold' }} />
           <PolarRadiusAxis angle={30} domain={[0, 150]} stroke="transparent" />
-          <Radar name="My Portfolio" dataKey="A" stroke="#6366f1" fill="#6366f1" fillOpacity={0.5} />
-          <Radar name="Industry Benchmark" dataKey="B" stroke="#10b981" fill="#10b981" fillOpacity={0.3} />
+          <Radar name="Last 30 days (sold)" dataKey="A" stroke="#6366f1" fill="#6366f1" fillOpacity={0.5} />
+          <Radar name="Next 30 days (forecast)" dataKey="B" stroke="#10b981" fill="#10b981" fillOpacity={0.3} />
           <Legend />
           <Tooltip content={<CustomTooltip />} />
         </RadarChart>
@@ -300,7 +289,7 @@ const MarketView = ({ marketData }) => (
 
     <div className="bg-white dark:bg-slate-800 p-6 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-sm h-[450px]">
       <h3 className="font-bold text-slate-800 dark:text-white mb-6 flex items-center gap-2">
-        <FiActivity className="text-emerald-500"/> Inventory Turnover Velocity
+        <FiActivity className="text-emerald-500"/> Units Sold by Category (30 days)
       </h3>
       <ResponsiveContainer width="100%" height="85%">
         <BarChart data={marketData} layout="horizontal" margin={{ top: 20, right: 30, left: 20, bottom: 5 }}>
@@ -308,7 +297,7 @@ const MarketView = ({ marketData }) => (
           <XAxis dataKey="subject" tick={{fontSize: 11}} stroke="#94a3b8" />
           <YAxis stroke="#94a3b8" />
           <Tooltip cursor={{fill: 'transparent'}} content={<CustomTooltip />} />
-          <Bar dataKey="A" fill="#3b82f6" radius={[4, 4, 0, 0]} name="Velocity Score" barSize={40}>
+          <Bar dataKey="A" fill="#3b82f6" radius={[4, 4, 0, 0]} name="Units sold" barSize={40}>
              {marketData.map((entry, index) => (
                 <Cell key={`cell-${index}`} fill={['#6366f1', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#ec4899'][index % 6]} />
              ))}
@@ -339,14 +328,16 @@ const Analytics = () => {
   const [liveFeed, setLiveFeed] = useState([]);
 
   // --- DATA GENERATORS ---
-  const generateMarketData = () => [
-    { subject: 'Demand Stability', A: 120, B: 110, fullMark: 150 },
-    { subject: 'Supply Chain', A: 98, B: 130, fullMark: 150 },
-    { subject: 'Price Elasticity', A: 86, B: 130, fullMark: 150 },
-    { subject: 'Market Growth', A: 99, B: 100, fullMark: 150 },
-    { subject: 'Tech Adoption', A: 85, B: 90, fullMark: 150 },
-    { subject: 'Competition', A: 65, B: 85, fullMark: 150 },
-  ];
+  // Units per category: last 30 days sold (A) vs next 30 days forecast (B).
+  const categoryDemand = (insights) => {
+    const byCat = {};
+    insights.forEach(i => {
+      const c = byCat[i.category] || (byCat[i.category] = { subject: i.category, A: 0, B: 0 });
+      c.A += i.recent30;
+      c.B += i.next30;
+    });
+    return Object.values(byCat).sort((a, b) => b.A - a.A).slice(0, 8);
+  };
 
   const fetchAnalytics = useCallback(async () => {
     setLoading(true);
@@ -357,13 +348,33 @@ const Analytics = () => {
       // 2. Process Data
       setForecastData(forecastRes.data.data.timeSeries);
       setAnomalies(forecastRes.data.data.insights.filter(i => i.riskLevel === 'ANOMALY' || i.riskLevel === 'CRITICAL'));
+      const { insights, summary } = forecastRes.data.data;
       setModelInfo({
         name: forecastRes.data.selectedModel,
-        accuracy: forecastRes.data.accuracy
+        accuracy: forecastRes.data.accuracy,
+        skus: summary.totalAnalyzed,
+        reorderNow: summary.reorderNow
       });
-      
-      // 3. Mock Data for Demo Completeness
-      setMarketData(generateMarketData());
+      const cats = categoryDemand(insights);
+      setMarketData(cats);
+      const mases = insights.map(i => i.backtest.mase).sort((x, y) => x - y);
+      const shifts = cats.filter(c => c.A > 0).map(c => ({ subject: c.subject, change: (c.B / c.A - 1) * 100 }));
+      setModelInfo(prev => ({
+        ...prev,
+        diag: {
+          total: insights.length,
+          beats: mases.filter(m => m < 1).length,
+          medianMase: mases.length ? mases[Math.floor(mases.length / 2)] : 0,
+          topCategory: shifts.sort((x, y) => Math.abs(y.change) - Math.abs(x.change))[0],
+        }
+      }));
+      // Feed: the riskiest SKUs and what to do about them.
+      const now = new Date().toLocaleTimeString();
+      setLiveFeed(insights.filter(i => i.riskLevel !== 'STABLE').slice(0, 6).map(i => ({
+        id: i.id,
+        text: `${i.name}: ${i.action}${i.policy.stockoutDate ? ` (stock-out ~${i.policy.stockoutDate})` : ''}`,
+        time: now
+      })));
 
     } catch (error) {
       console.error(error);
@@ -378,21 +389,7 @@ const Analytics = () => {
     fetchAnalytics();
   }, [fetchAnalytics]);
 
-  // --- LIVE FEED SIMULATION ---
-  useEffect(() => {
-    const messages = [
-      "New anomaly detected in SKU-X92",
-      "Model re-calibration complete (98.2%)",
-      "Demand spike predicted for next Tuesday",
-      "API latency nominal (24ms)",
-      "Market volatility index stable"
-    ];
-    const interval = setInterval(() => {
-      const msg = messages[Math.floor(Math.random() * messages.length)];
-      setLiveFeed(prev => [{ id: Date.now(), text: msg, time: new Date().toLocaleTimeString() }, ...prev.slice(0, 4)]);
-    }, 4000);
-    return () => clearInterval(interval);
-  }, []);
+
 
   // --- HANDLERS ---
   const handleExport = () => {
@@ -454,10 +451,10 @@ const Analytics = () => {
 
         {/* Top Metrics */}
         <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
-          <MetricCard title="Forecast Accuracy" value={modelInfo.accuracy} change={2.4} icon={FiTarget} color="text-indigo-500" />
-          <MetricCard title="Risk Events" value={anomalies.length} change={-12} icon={FiAlertOctagon} color="text-red-500" />
-          <MetricCard title="Data Points" value="14.2k" change={8.5} icon={FiLayers} color="text-emerald-500" />
-          <MetricCard title="Model Velocity" value="24ms" change={1.2} icon={FiZap} color="text-amber-500" />
+          <MetricCard title="Forecast Accuracy (1 - WAPE)" value={modelInfo.accuracy} icon={FiTarget} color="text-indigo-500" />
+          <MetricCard title="Risk Events" value={anomalies.length} icon={FiAlertOctagon} color="text-red-500" />
+          <MetricCard title="SKUs Forecast" value={modelInfo.skus ?? '-'} icon={FiLayers} color="text-emerald-500" />
+          <MetricCard title="Reorder Now" value={modelInfo.reorderNow ?? '-'} icon={FiZap} color="text-amber-500" />
         </div>
 
         {/* Tab Navigation */}
@@ -466,7 +463,7 @@ const Analytics = () => {
             {[
               { id: 'forecast', label: 'Demand Forecasting', icon: FiTrendingUp },
               { id: 'anomalies', label: 'Anomaly Detection', icon: FiAlertOctagon },
-              { id: 'market', label: 'Market Intelligence', icon: FiGlobe },
+              { id: 'market', label: 'Category Demand', icon: FiGlobe },
             ].map(tab => (
               <button
                 key={tab.id}
@@ -547,7 +544,7 @@ const Analytics = () => {
         {/* Live Intelligence Stream */}
         <div className="flex-1 bg-slate-50 dark:bg-slate-900/50 rounded-2xl border border-slate-200 dark:border-slate-700 p-5 flex flex-col">
           <div className="flex items-center gap-2 mb-4 text-slate-800 dark:text-white font-bold text-sm">
-            <div className="w-2 h-2 bg-red-500 rounded-full animate-pulse"></div> Live Intelligence
+            <div className="w-2 h-2 bg-red-500 rounded-full animate-pulse"></div> Action Queue
           </div>
           <div className="flex-1 overflow-hidden relative">
             <div className="absolute inset-0 overflow-y-auto custom-scrollbar space-y-3 pr-1">

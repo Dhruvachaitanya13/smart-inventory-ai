@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: backend } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: backend/package-lock.json }
+      - run: npm ci
+      - run: npm test   # unit + API tests against an in-memory MongoDB
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: frontend } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: frontend/package-lock.json }
+      - run: npm ci
+      - run: CI=true npx react-scripts test --watchAll=false
+      - run: CI=false npm run build   # lint warnings reported, not fatal (existing debt)
+
+  docker:
+    runs-on: ubuntu-latest
+    needs: [backend, frontend]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and start the stack
+        run: JWT_SECRET=ci-only-secret docker compose up -d --build
+      - name: Smoke test
+        run: |
+          for i in $(seq 1 30); do curl -fs localhost:5001/api/health && break; sleep 3; done
+          curl -fs localhost:5001/api/health
+          test "$(curl -s -o /dev/null -w '%{http_code}' localhost:5001/api/inventory)" = 401
+          curl -fs localhost:3000/ | grep -q '<div id="root">'
+      - if: failure()
+        run: docker compose logs

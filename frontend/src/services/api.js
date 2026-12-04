@@ -18,7 +18,7 @@ import axios from 'axios';
 import { toast } from 'react-toastify';
 
 // --- CONFIGURATION CONSTANTS ---
-const API_BASE_URL = 'http://localhost:5001/api';
+const API_BASE_URL = process.env.REACT_APP_API_URL || 'http://localhost:5001/api';
 const REQUEST_TIMEOUT = 30000; // 30 Seconds
 const MAX_RETRIES = 3;
 const RETRY_DELAY = 1000; // 1 Second
@@ -297,7 +297,7 @@ export const AnalyticsService = {
 
   /**
    * Run ML Forecasting Model
-   * @param {string} modelType - 'linear' | 'forest' | 'arima' | 'auto'
+   * @param {string} modelType - 'auto' | 'holt-winters' | 'seasonal-naive'
    * @param {number} horizon - Days to forecast
    */
   getForecast: (modelType = 'auto', horizon = 30) => 

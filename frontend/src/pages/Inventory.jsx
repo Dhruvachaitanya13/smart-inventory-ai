@@ -30,7 +30,6 @@ import {
 
 // --- CONFIGURATION ---
 const ITEMS_PER_PAGE = 15;
-const LIVE_UPDATE_INTERVAL = 5000; // 5 seconds
 
 // Professional Table Schema
 const COLUMNS = [
@@ -216,23 +215,6 @@ const Inventory = () => {
     const timer = setTimeout(() => fetchInventory(), 400);
     return () => clearTimeout(timer);
   }, [fetchInventory]);
-
-  // --- LIVE SIMULATION EFFECT ---
-  // Subtly updates stock numbers every few seconds to simulate a live warehouse
-  useEffect(() => {
-    const interval = setInterval(() => {
-      setProducts(prev => prev.map(p => {
-        // Randomly update 10% of items
-        if (Math.random() > 0.9 && p.quantity > 0) {
-          const change = Math.random() > 0.5 ? -1 : 1;
-          // Don't go below 0
-          return { ...p, quantity: Math.max(0, p.quantity + change) };
-        }
-        return p;
-      }));
-    }, LIVE_UPDATE_INTERVAL);
-    return () => clearInterval(interval);
-  }, []);
 
   // --- HANDLERS ---
 

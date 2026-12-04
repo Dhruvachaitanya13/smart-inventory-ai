@@ -164,7 +164,7 @@ userSchema.methods.getSignedJwtToken = function() {
       id: this._id,
       role: this.role 
     },
-    process.env.JWT_SECRET || 'fallback_secret_dev_only_do_not_use_in_prod',
+    process.env.JWT_SECRET,
     {
       expiresIn: process.env.JWT_EXPIRE || '30d'
     }

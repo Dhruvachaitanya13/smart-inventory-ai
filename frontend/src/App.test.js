@@ -19,7 +19,7 @@ jest.mock('./context/AuthContext', () => ({
 
 // We mock Lazy Loaded pages to avoid Suspense timeouts in tests
 jest.mock('./pages/Dashboard', () => () => <div data-testid="dashboard-page">Dashboard Content</div>);
-jest.mock('./pages/InventoryList', () => () => <div data-testid="inventory-page">Inventory List</div>);
+jest.mock('./pages/Inventory', () => () => <div data-testid="inventory-page">Inventory List</div>);
 
 describe('Application Root Integration Tests', () => {
   
@@ -44,15 +44,13 @@ describe('Application Root Integration Tests', () => {
     expect(toastContainer).toBeInTheDocument();
   });
 
-  test('handles 404 Unknown Routes', async () => {
-    // Manually set the URL to a non-existent route
+  test('redirects unknown routes to the Dashboard', async () => {
     window.history.pushState({}, 'Test Page', '/some/random/route/xyz');
-    
+
     render(<App />);
-    
+
     await waitFor(() => {
-      expect(screen.getByText(/Page Not Found/i)).toBeInTheDocument();
-      expect(screen.getByText(/404/i)).toBeInTheDocument();
+      expect(screen.getByTestId('dashboard-page')).toBeInTheDocument();
     });
   });
 

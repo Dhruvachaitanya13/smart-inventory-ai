@@ -3,3 +3,8 @@ venv/
 .env
 __pycache__/
 .DS_Store
+
+# Local database files and logs
+mongo-data/
+*.log
+.env

@@ -1,337 +1,204 @@
 /**
- * @file analyticsController.js
- * @description Advanced Artificial Intelligence & Analytics Controller.
- * Implements a simulation engine for Demand Forecasting, Anomaly Detection, and Inventory Health.
- * * ARCHITECTURE:
- * - TimeSeriesForecaster Class: Encapsulates statistical logic (Linear, ARIMA, Forest).
- * - HealthAnalyzer Class: Computes risk scores based on multi-variable heuristics.
- * - TelemetryAggregator: Batches DB queries for performance.
- * * @module controllers/analytics
+ * Analytics: inventory KPIs and demand forecasts computed from the signed-in
+ * user's products and their real outbound transactions.
  */
-
 const Product = require('../models/Product');
+const Transaction = require('../models/Transaction');
+const f = require('../services/forecasting');
 
-// --- HELPER CLASSES ---
+const HISTORY_DAYS = 120;
+const CHART_HISTORY_DAYS = 60;
+const RISK_SCORE = { CRITICAL: 95, HIGH: 75, ANOMALY: 60, OVERSTOCK: 40, STABLE: 10 };
+const MODELS = ['auto', 'holt-winters', 'seasonal-naive'];
 
-/**
- * @class TimeSeriesForecaster
- * @description Simulates complex time-series forecasting algorithms.
- */
-class TimeSeriesForecaster {
-  constructor(data, horizon = 30) {
-    this.data = data;
-    this.horizon = horizon;
-    this.confidenceLevel = 0.95;
+function stringToHslColor(str, s = 70, l = 50) {
+  let hash = 0;
+  for (let i = 0; i < str.length; i++) hash = str.charCodeAt(i) + ((hash << 5) - hash);
+  return `hsl(${Math.abs(hash) % 360}, ${s}%, ${l}%)`;
+}
+
+const shortDate = (ms) => new Date(ms).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+
+/** Loads products and their outbound history, grouped by product id. */
+async function loadHistory(userId, productFilter = {}) {
+  const products = await Product.find({ user: userId, isDeleted: { $ne: true }, ...productFilter }).lean();
+  const since = new Date(Date.now() - (HISTORY_DAYS + 1) * f.DAY_MS);
+  const tx = await Transaction.find({
+    product: { $in: products.map((p) => p._id) },
+    type: 'outbound',
+    date: { $gte: since },
+  }).select('product type quantity date').lean();
+  const byProduct = new Map(products.map((p) => [String(p._id), []]));
+  tx.forEach((t) => byProduct.get(String(t.product)).push(t));
+  return { products, byProduct };
+}
+
+/** Forecast + policy for one product, or null when history is too short. */
+function analyzeProduct(p, transactions, horizon, modelType) {
+  const series = f.dailySeries(transactions, HISTORY_DAYS);
+  let result = f.forecastSeries(series, horizon);
+  if (!result) return { series, result: null };
+  if (modelType === 'seasonal-naive' && result.model !== 'seasonal-naive') {
+    const forecast = f.seasonalNaive(series, horizon);
+    const residuals = series.slice(f.SEASON).map((v, i) => v - series[i]);
+    result = { ...result, model: 'seasonal-naive', forecast, residuals, sigma: Math.sqrt(residuals.reduce((a, r) => a + r * r, 0) / residuals.length) };
   }
+  const policy = f.inventoryPolicy({
+    forecast: result.forecast,
+    sigma: result.sigma,
+    onHand: p.quantity,
+    leadTimeDays: (p.supplier && p.supplier.leadTime) || 7,
+  });
+  const anomalies = f.detectAnomalies(series, result.residuals).filter((a) => a.index >= series.length - 14);
+  return { series, result, policy, anomalies };
+}
 
-  /**
-   * Generates a date string for N days in future
-   */
-  addDays(date, days) {
-    const result = new Date(date);
-    result.setDate(result.getDate() + days);
-    return result.toISOString().split('T')[0];
-  }
-
-  /**
-   * Algorithm: Linear Regression (OLS)
-   * Best for: Stable trends with low volatility.
-   */
-  predictLinear(currentValue) {
-    // Simulating slope (m) and intercept (b) variance
-    const growthFactor = 1.02 + (Math.random() * 0.05); // 2-7% growth
-    return Math.floor(currentValue * growthFactor);
-  }
-
-  /**
-   * Algorithm: Random Forest Ensemble (Simulated)
-   * Best for: Non-linear patterns, high volatility, seasonality.
-   */
-  predictForest(currentValue) {
-    // Simulating multiple decision trees voting
-    const trees = 10;
-    let sumPrediction = 0;
-    
-    for(let i=0; i<trees; i++) {
-      // Each tree has high variance
-      const treeVote = currentValue * (0.8 + Math.random() * 0.5); 
-      sumPrediction += treeVote;
-    }
-    
-    return Math.floor(sumPrediction / trees);
-  }
-
-  /**
-   * Algorithm: ARIMA (AutoRegressive Integrated Moving Average)
-   * Best for: Historical time-series data with noise.
-   */
-  predictARIMA(currentValue) {
-    // Simulating moving average smoothing
-    const noise = (Math.random() - 0.5) * 10; // +/- 5 units noise
-    const trend = currentValue * 0.98; // Slight decay
-    return Math.floor(trend + noise);
-  }
-
-  /**
-   * Main execution method to compare models and select best fit.
-   * @param {string} preferredModel - User override
-   */
-  runForecast(modelType = 'auto') {
-    let bestModelName = 'Linear Regression';
-    let predictionFn = this.predictLinear;
-    let accuracyScore = 0.88;
-
-    // Logic to auto-select model based on data variance (Simulated)
-    // If we had real historical arrays, we would calculate Standard Deviation here.
-    
-    if (modelType === 'forest') {
-      bestModelName = 'Random Forest v4.2';
-      predictionFn = this.predictForest;
-      accuracyScore = 0.94;
-    } else if (modelType === 'arima') {
-      bestModelName = 'ARIMA (p,d,q)';
-      predictionFn = this.predictARIMA;
-      accuracyScore = 0.91;
-    } else if (modelType === 'auto') {
-      // Auto-selection logic simulation
-      // We assume complex data prefers Random Forest
-      bestModelName = 'Auto-ML (Random Forest)';
-      predictionFn = this.predictForest;
-      accuracyScore = 0.96;
-    }
-
-    return {
-      model: bestModelName,
-      fn: predictionFn,
-      accuracy: accuracyScore
-    };
+function actionFor(level, policy) {
+  switch (level) {
+    case 'CRITICAL': return `Urgent restock: order ${policy.suggestedOrderQty}`;
+    case 'HIGH': return `Restock soon: order ${policy.suggestedOrderQty}`;
+    case 'OVERSTOCK': return 'Pause purchasing / promote';
+    case 'ANOMALY': return 'Investigate demand spike';
+    default: return 'Hold';
   }
 }
 
 /**
- * @class HealthAnalyzer
- * @description Logic for determining inventory risk scores.
- */
-class HealthAnalyzer {
-  static calculateRisk(stock, predicted) {
-    if (stock === 0) return { level: 'CRITICAL', score: 100 };
-    if (stock < 10) return { level: 'HIGH', score: 80 };
-    
-    // Check if prediction exceeds stock
-    if (predicted > stock) return { level: 'WARNING', score: 60 };
-    
-    // Check for overstock
-    if (stock > predicted * 4) return { level: 'OVERSTOCK', score: 40 };
-    
-    return { level: 'STABLE', score: 10 };
-  }
-
-  static isAnomaly(stock, predicted) {
-    // Anomaly if deviation is > 50%
-    const deviation = Math.abs(stock - predicted);
-    return deviation > (stock * 0.5);
-  }
-}
-
-// --- CONTROLLER FUNCTIONS ---
-
-/**
- * @desc    Get comprehensive dashboard telemetry
- * @route   GET /api/analytics/stats
- * @access  Private
+ * @route GET /api/analytics/stats
  */
 exports.getStats = async (req, res) => {
   try {
-    const products = await Product.find();
+    const products = await Product.find({ user: req.user.id, isDeleted: { $ne: true } }).lean();
+    const totalValue = products.reduce((acc, p) => acc + p.price * p.quantity, 0);
+    const potentialProfit = products.reduce((acc, p) => acc + (p.price - (p.cost || 0)) * p.quantity, 0);
 
-    // 1. Financial Aggregations
-    const totalValue = products.reduce((acc, p) => acc + (p.price * p.quantity), 0);
-    const potentialRevenue = totalValue * 1.3; // Assuming 30% margin
+    const outOfStock = products.filter((p) => p.quantity === 0).length;
+    const lowStock = products.filter((p) => p.quantity > 0 && p.quantity <= p.minStockLevel).length;
+    const overStock = products.filter((p) => p.quantity >= p.maxStockLevel).length;
 
-    // 2. Stock Health Segmentation
-    const lowStock = products.filter(p => p.quantity < 10 && p.quantity > 0).length;
-    const outOfStock = products.filter(p => p.quantity === 0).length;
-    const overStock = products.filter(p => p.quantity > 500).length;
+    const datasetStats = { demo: 0, import: 0, manual: 0, api: 0 };
+    products.forEach((p) => { if (p.source in datasetStats) datasetStats[p.source] += 1; });
 
-    // 3. Data Source Provenance (DB Metadata)
-    const datasetStats = {
-      demo: products.filter(p => p.source === 'demo').length,
-      import: products.filter(p => p.source === 'import').length,
-      manual: products.filter(p => p.source === 'manual').length,
-      api: products.filter(p => p.source === 'api').length
-    };
-
-    // 4. Category Distribution (Visual Data)
     const categoryMap = {};
-    products.forEach(p => {
-      categoryMap[p.category] = (categoryMap[p.category] || 0) + 1;
-    });
+    products.forEach((p) => { categoryMap[p.category] = (categoryMap[p.category] || 0) + 1; });
+    const categoryData = Object.entries(categoryMap)
+      .map(([name, value]) => ({ name, value, fill: stringToHslColor(name) }))
+      .sort((a, b) => b.value - a.value);
 
-    const categoryData = Object.keys(categoryMap)
-      .map(key => ({
-        name: key,
-        value: categoryMap[key],
-        fill: stringToHslColor(key) // Helper color generator
-      }))
-      .sort((a, b) => b.value - a.value); // Sort descending
-
-    // 5. System Health Score (Weighted Average)
-    const stockRatio = (products.length - outOfStock) / Math.max(products.length, 1);
-    const healthScore = Math.floor(stockRatio * 100);
+    const healthScore = Math.floor(((products.length - outOfStock - lowStock * 0.5) / Math.max(products.length, 1)) * 100);
 
     res.status(200).json({
       success: true,
       timestamp: new Date().toISOString(),
-      meta: {
-        version: "v2.1.0",
-        engine: "Node-Math-Lib"
-      },
-      kpi: {
-        totalProducts: products.length,
-        totalValue,
-        potentialRevenue,
-        healthScore
-      },
-      segments: {
-        lowStock,
-        outOfStock,
-        overStock
-      },
+      meta: { version: 'v3.0.0' },
+      kpi: { totalProducts: products.length, totalValue, potentialRevenue: totalValue, potentialProfit, healthScore },
+      segments: { lowStock, outOfStock, overStock },
       datasetStats,
-      charts: {
-        categoryData
-      }
+      charts: { categoryData },
     });
-
   } catch (error) {
-    console.error(`[Analytics] Stats Error: ${error.message}`);
-    res.status(500).json({ 
-      success: false, 
-      message: 'Failed to aggregate analytics data.',
-      error: error.message 
-    });
+    res.status(500).json({ success: false, message: 'Failed to aggregate analytics data.' });
   }
 };
 
 /**
- * @desc    Execute ML Forecasting Pipeline
- * @route   GET /api/analytics/forecast
- * @query   modelType (linear | forest | arima | auto)
- * @query   horizon (days)
- * @access  Private
+ * @route GET /api/analytics/forecast?modelType=auto|holt-winters|seasonal-naive&horizon=30
+ * Per-SKU forecasts with reorder points, plus an aggregate demand chart.
  */
 exports.getForecast = async (req, res) => {
   try {
-    const { modelType = 'auto', horizon = 30 } = req.query;
-    
-    // Fetch active inventory only (ignore discontinued/archived)
-    const products = await Product.find({ quantity: { $gt: 0 } })
-      .sort('-createdAt')
-      .limit(50); // Analyze top 50 active SKUs for performance
+    const horizon = Math.min(90, Math.max(7, parseInt(req.query.horizon, 10) || 30));
+    const modelType = MODELS.includes(req.query.modelType) ? req.query.modelType : 'auto';
+    const { products, byProduct } = await loadHistory(req.user.id);
 
-    if (products.length === 0) {
-      return res.status(200).json({ 
-        success: true, 
-        message: "Insufficient data for forecasting",
-        data: { insights: [], timeSeries: [], selectedModel: "None" } 
-      });
-    }
+    const insights = [];
+    const modelCounts = {};
+    const totalHistory = new Array(HISTORY_DAYS).fill(0);
+    const totalForecast = new Array(horizon).fill(0);
+    let variance = 0;
+    let absErr = 0;
+    let volume = 0;
 
-    // --- INSTANTIATE AI ENGINE ---
-    const forecaster = new TimeSeriesForecaster(products, horizon);
-    const modelResult = forecaster.runForecast(modelType);
-    const { model, fn: predictFn, accuracy } = modelResult;
+    for (const p of products) {
+      const { series, result, policy, anomalies } = analyzeProduct(p, byProduct.get(String(p._id)), horizon, modelType);
+      series.forEach((v, i) => { totalHistory[i] += v; });
+      if (!result) continue;
 
-    // --- GENERATE ITEM-LEVEL INSIGHTS ---
-    const insights = products.map(p => {
-      const predictedDemand = predictFn(p.quantity);
-      
-      // Calculate Risk & Action
-      const riskAnalysis = HealthAnalyzer.calculateRisk(p.quantity, predictedDemand);
-      const isAnomaly = HealthAnalyzer.isAnomaly(p.quantity, predictedDemand);
+      result.forecast.forEach((v, i) => { totalForecast[i] += v; });
+      variance += result.sigma ** 2;
+      modelCounts[result.model] = (modelCounts[result.model] || 0) + 1;
+      if (result.backtest.wape !== null) {
+        const holdoutVolume = series.slice(-f.HOLDOUT).reduce((a, b) => a + b, 0);
+        absErr += result.backtest.wape * holdoutVolume;
+        volume += holdoutVolume;
+      }
 
-      // determine specific recommendation
-      let action = "Hold";
-      if (riskAnalysis.level === 'CRITICAL') action = "Urgent Restock";
-      else if (riskAnalysis.level === 'HIGH') action = "Restock Soon";
-      else if (riskAnalysis.level === 'OVERSTOCK') action = "Liquidation Sale";
-      else if (isAnomaly) action = "Investigate Variance";
+      let level = f.riskLevel(policy, p.quantity);
+      if (level === 'STABLE' && anomalies.length) level = 'ANOMALY';
+      const recent = series.slice(-28).reduce((a, b) => a + b, 0) / 28;
+      const ahead = result.forecast.slice(0, 28).reduce((a, b) => a + b, 0) / Math.min(28, horizon);
 
-      return {
+      insights.push({
         id: p._id,
         name: p.name,
         sku: p.sku,
         category: p.category,
         currentStock: p.quantity,
-        predictedDemand,
-        confidence: (accuracy * 100 - (Math.random() * 5)).toFixed(2) + "%",
-        riskLevel: isAnomaly ? "ANOMALY" : riskAnalysis.level,
-        riskScore: riskAnalysis.score,
-        action,
-        trend: predictedDemand > p.quantity ? "UP" : "DOWN"
-      };
-    });
-
-    // --- GENERATE AGGREGATE TIME SERIES ---
-    // Simulates the total inventory valuation over the forecast horizon
-    const timeSeries = [];
-    let currentAggValue = products.reduce((acc, p) => acc + p.quantity, 0);
-    const today = new Date();
-
-    for(let i = 0; i < horizon; i++) {
-       // Random Walk Simulation
-       const dailyFlux = (Math.random() - 0.48) * 50; // Slight upward bias
-       currentAggValue = Math.max(0, Math.floor(currentAggValue + dailyFlux));
-       
-       const dateStr = new Date(today);
-       dateStr.setDate(today.getDate() + i);
-
-       timeSeries.push({
-         date: dateStr.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
-         actual: i === 0 ? currentAggValue : null, // We only know today's actual
-         predicted: i > 0 ? currentAggValue : null, // Future is predicted
-         upperCI: Math.floor(currentAggValue * 1.1), // Upper Confidence Interval
-         lowerCI: Math.floor(currentAggValue * 0.9)  // Lower Confidence Interval
-       });
+        predictedDemand: Math.round(result.forecast.reduce((a, b) => a + b, 0)),
+        recent30: series.slice(-30).reduce((a, b) => a + b, 0),
+        next30: Math.round(result.forecast.slice(0, 30).reduce((a, b) => a + b, 0)),
+        confidence: result.backtest.wape === null ? 'n/a' : `${Math.max(0, (1 - result.backtest.wape) * 100).toFixed(1)}%`,
+        model: result.model,
+        backtest: result.backtest,
+        policy,
+        anomalies: anomalies.length,
+        riskLevel: level,
+        riskScore: RISK_SCORE[level],
+        action: actionFor(level, policy),
+        trend: ahead > recent * 1.05 ? 'UP' : ahead < recent * 0.95 ? 'DOWN' : 'FLAT',
+      });
     }
 
-    // --- RESPONSE ---
-    // Simulate async compute latency for realism
-    setTimeout(() => {
-      res.status(200).json({
-        success: true,
-        meta: {
-          generatedAt: new Date(),
-          requestedModel: modelType,
-        },
-        selectedModel: model,
-        accuracy: (accuracy * 100).toFixed(2) + "%",
-        data: {
-          insights: insights.sort((a,b) => b.riskScore - a.riskScore), // Prioritize high risk items
-          timeSeries,
-          summary: {
-            totalAnalyzed: products.length,
-            criticalItems: insights.filter(i => i.riskLevel === 'CRITICAL').length,
-            anomaliesDetected: insights.filter(i => i.riskLevel === 'ANOMALY').length
-          }
-        }
-      });
-    }, 800);
+    // Aggregate chart: actual units sold per day, then the forecast with a 95% band.
+    const today = Date.now();
+    const sd = Math.sqrt(variance);
+    const timeSeries = [
+      ...totalHistory.slice(-CHART_HISTORY_DAYS).map((v, i) => ({
+        date: shortDate(today - (CHART_HISTORY_DAYS - i) * f.DAY_MS),
+        actual: v,
+        predicted: null,
+        upperCI: null,
+        lowerCI: null,
+      })),
+      ...totalForecast.map((v, i) => ({
+        date: shortDate(today + i * f.DAY_MS),
+        actual: null,
+        predicted: Math.round(v),
+        upperCI: Math.round(v + 1.96 * sd),
+        lowerCI: Math.max(0, Math.round(v - 1.96 * sd)),
+      })),
+    ];
 
+    const selected = Object.entries(modelCounts).map(([m, n]) => `${m} (${n})`).join(', ') || 'none';
+    res.status(200).json({
+      success: true,
+      meta: { generatedAt: new Date(), requestedModel: modelType, horizon, historyDays: HISTORY_DAYS },
+      selectedModel: selected,
+      accuracy: volume > 0 ? `${Math.max(0, (1 - absErr / volume) * 100).toFixed(1)}%` : 'n/a',
+      data: {
+        insights: insights.sort((a, b) => b.riskScore - a.riskScore),
+        timeSeries,
+        summary: {
+          totalAnalyzed: insights.length,
+          insufficientHistory: products.length - insights.length,
+          criticalItems: insights.filter((i) => i.riskLevel === 'CRITICAL').length,
+          anomaliesDetected: insights.filter((i) => i.riskLevel === 'ANOMALY').length,
+          reorderNow: insights.filter((i) => i.policy.suggestedOrderQty > 0).length,
+        },
+      },
+    });
   } catch (error) {
-    console.error(`[Analytics] Forecast Error: ${error.message}`);
-    res.status(500).json({ success: false, message: "AI Engine Processing Failure" });
+    console.error(`[analytics] forecast failed: ${error.message}`);
+    res.status(500).json({ success: false, message: 'Forecast failed.' });
   }
 };
-
-/**
- * Helper: Generate consistent HSL color from string
- */
-function stringToHslColor(str, s = 70, l = 50) {
-  let hash = 0;
-  for (let i = 0; i < str.length; i++) {
-    hash = str.charCodeAt(i) + ((hash << 5) - hash);
-  }
-  const h = hash % 360;
-  return `hsl(${h}, ${s}%, ${l}%)`;
-}

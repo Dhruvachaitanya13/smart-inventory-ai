@@ -13,7 +13,6 @@
  */
 
 const Product = require('../models/Product');
-const User = require('../models/User');
 const { Parser } = require('json2csv');
 const mongoose = require('mongoose');
 
@@ -56,7 +55,8 @@ exports.getProducts = async (req, res) => {
     } = req.query;
 
     // 1. Build Query Aggregation Pipeline
-    const queryObj = { 
+    const queryObj = {
+      user: req.user._id,
       isDeleted: { $ne: true } // Exclude soft-deleted items
     };
 
@@ -137,12 +137,7 @@ exports.createProduct = async (req, res) => {
   try {
     // 1. Identify User (Auth Middleware Required)
     // Fallback logic included for demo robustness
-    let userId = req.user ? req.user.id : null;
-    if (!userId) {
-      const admin = await User.findOne({ role: 'admin' });
-      if (admin) userId = admin._id;
-      else throw new Error("No authorized user found for creation.");
-    }
+    const userId = req.user.id;
 
     // 2. Create Product
     const newProduct = await Product.create([{
@@ -188,7 +183,7 @@ exports.createProduct = async (req, res) => {
  */
 exports.updateProduct = async (req, res) => {
   try {
-    let product = await Product.findById(req.params.id);
+    let product = await Product.findOne({ _id: req.params.id, user: req.user.id });
 
     if (!product) return res.status(404).json({ success: false, message: 'Product not found.' });
     if (product.isDeleted) return res.status(410).json({ success: false, message: 'This product has been deleted.' });
@@ -217,7 +212,7 @@ exports.updateProduct = async (req, res) => {
  */
 exports.deleteProduct = async (req, res) => {
   try {
-    const product = await Product.findById(req.params.id);
+    const product = await Product.findOne({ _id: req.params.id, user: req.user.id });
 
     if (!product) return res.status(404).json({ success: false, message: 'Product not found.' });
 
@@ -250,7 +245,7 @@ exports.importProducts = async (req, res) => {
     }
 
     // Get User
-    const userId = req.user ? req.user.id : (await User.findOne())._id;
+    const userId = req.user.id;
 
     // Transform Data to match Advanced Schema
     const bulkOps = products.map(p => ({
@@ -306,7 +301,7 @@ exports.exportProducts = async (req, res) => {
     res.setHeader('Content-Type', 'text/csv');
     res.setHeader('Content-Disposition', 'attachment; filename=inventory_export.csv');
 
-    const cursor = Product.find({ isDeleted: { $ne: true } }).lean().cursor();
+    const cursor = Product.find({ user: req.user.id, isDeleted: { $ne: true } }).lean().cursor();
     const fields = ['name', 'sku', 'category', 'quantity', 'price', 'totalValue', 'status', 'supplier.name'];
     const json2csvParser = new Parser({ fields });
 
